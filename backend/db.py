@@ -70,10 +70,29 @@ CREATE TABLE IF NOT EXISTS splice_desk(
   brush_no TEXT NOT NULL,
   joints REAL NOT NULL,
   status TEXT NOT NULL,
+  drop_no TEXT,
+  drop_id INTEGER,
+  reject_code TEXT,
+  reject_detail TEXT,
   note TEXT,
   actor TEXT,
   created_at TEXT,
   updated_at TEXT
+);
+CREATE TABLE IF NOT EXISTS splice_recon(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  splice_id INTEGER,
+  splice_no TEXT,
+  drop_id INTEGER,
+  drop_no TEXT,
+  brush_no TEXT,
+  track TEXT NOT NULL,
+  clear_state TEXT,
+  same_ticket INTEGER,
+  reject_code TEXT,
+  detail TEXT,
+  actor TEXT,
+  created_at TEXT
 );
 CREATE TABLE IF NOT EXISTS small_reel(
   id INTEGER PRIMARY KEY AUTOINCREMENT,

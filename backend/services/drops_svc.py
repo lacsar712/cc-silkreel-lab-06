@@ -7,16 +7,38 @@ from typing import Any
 from db import audit, connect, now_iso
 
 
+def clear_badge(row: dict[str, Any] | None) -> str:
+    """清档徽只看正式 drop_end 状态，不看任何影子/旁路账册。"""
+    if not row:
+        return '未清'
+    return '已清' if str(row.get("status") or "") == '已清' else '未清'
+
+
+def _decorate(row: dict[str, Any]) -> dict[str, Any]:
+    out = dict(row)
+    out["clear_badge"] = clear_badge(out)
+    return out
+
+
 def list_items(limit: int = 200) -> list[dict[str, Any]]:
     with connect() as conn:
         rows = conn.execute("SELECT * FROM drop_end ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
-    return [dict(r) for r in rows]
+    return [_decorate(dict(r)) for r in rows]
 
 
 def get_item(item_id: int) -> dict[str, Any] | None:
     with connect() as conn:
         r = conn.execute("SELECT * FROM drop_end WHERE id=?", (item_id,)).fetchone()
-    return dict(r) if r else None
+    return _decorate(dict(r)) if r else None
+
+
+def cleared_drops() -> list[dict[str, Any]]:
+    """下游读集合：只认正式落绪已清档的行（被选轨=formal drop_end）。"""
+    with connect() as conn:
+        rows = conn.execute(
+            "SELECT * FROM drop_end WHERE status='已清' ORDER BY id DESC"
+        ).fetchall()
+    return [dict(r) for r in rows]
 
 
 def create_item(payload: dict[str, Any], actor: str) -> dict[str, Any]:

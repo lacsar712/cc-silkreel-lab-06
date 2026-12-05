@@ -7,6 +7,7 @@
     SR.renderTable(document.getElementById("data-table"), rows.items || [], ["id", "status", "note"]);
     const sum = await SR.get(api + "/summary");
     document.getElementById("summary-box").textContent = JSON.stringify(sum, null, 2);
+    await SR.renderClearedRead(document.getElementById("cleared-box"), document.getElementById("cleared-note"));
   }
   function bind() {
     SR.wireChrome();

@@ -19,6 +19,170 @@ def get_item(item_id: int) -> dict[str, Any] | None:
     return dict(r) if r else None
 
 
+def _find_drop(conn, drop_no: str):
+    return conn.execute(
+        "SELECT * FROM drop_end WHERE drop_no=? ORDER BY id ASC LIMIT 1", (drop_no,)
+    ).fetchone()
+
+
+def _clear_drop(conn, drop_id: int, drop_no: str, actor: str) -> int:
+    """在调用方已开启的事务内，把落绪清档。返回实际更新行数。
+
+    约定：只在 drop 尚未清档时才写；已清则返回 0，由调用方判为争用让位。
+    """
+    cur = conn.execute(
+        "UPDATE drop_end SET status='已清', updated_at=? WHERE id=? AND drop_no=? AND status!='已清'",
+        (now_iso(), drop_id, drop_no),
+    )
+    return int(cur.rowcount or 0)
+
+
+def _record_recon(conn, *, splice_id, splice_no, drop_id, drop_no, brush_no,
+                  track, clear_state, same_ticket, reject_code, detail, actor):
+    conn.execute(
+        "INSERT INTO splice_recon(splice_id, splice_no, drop_id, drop_no, brush_no,"
+        " track, clear_state, same_ticket, reject_code, detail, actor, created_at)"
+        " VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+        (splice_id, splice_no, drop_id, drop_no, brush_no,
+         track, clear_state, 1 if same_ticket else 0, reject_code, detail, actor, now_iso()),
+    )
+
+
+def _reject(item_id: int, code: str, detail: str, actor: str,
+            drop: dict[str, Any] | None = None, same_ticket: bool = False,
+            brush_no: str = "", splice_no: str | None = None) -> dict[str, Any]:
+    """拒绝：不动 status；把拒因写到捻接详情，并留一条复核轨记录。"""
+    from services.policy import reject_note
+    text = detail or reject_note(code)
+    with connect() as conn:
+        if splice_no is None:
+            row = conn.execute(
+                "SELECT splice_no FROM splice_desk WHERE id=?", (item_id,)
+            ).fetchone()
+            splice_no = (dict(row) if row else {}).get("splice_no", "")
+        conn.execute(
+            "UPDATE splice_desk SET reject_code=?, reject_detail=?, updated_at=? WHERE id=?",
+            (code, text, now_iso(), item_id),
+        )
+        _record_recon(
+            conn,
+            splice_id=item_id,
+            splice_no=splice_no,
+            drop_id=(drop or {}).get("id"),
+            drop_no=(drop or {}).get("drop_no", ""),
+            brush_no=brush_no,
+            track='拒',
+            clear_state='已清' if (drop or {}).get("status") == '已清' else '未清',
+            same_ticket=same_ticket,
+            reject_code=code,
+            detail=text,
+            actor=actor,
+        )
+        conn.commit()
+    audit("splice_desk", item_id, "complete-reject", f"{code} · {text}", actor)
+    return {"ok": False, "reject_code": code, "reject_detail": text, "item": get_item(item_id)}
+
+
+def complete(item_id: int, payload: dict[str, Any] | None, actor: str) -> dict[str, Any]:
+    """捻接完成：同一事务内先清档落绪，再升正式接头；缺回写则整笔回滚。
+
+    禁止先写接头再补清档。任何一步不落库，正式接头零增、清档态不动。
+    """
+    from services import policy
+
+    payload = payload or {}
+    splice = get_item(item_id)
+    if not splice:
+        raise ValueError("记录不存在")
+    if str(splice.get("status")) == '正式':
+        return _reject(item_id, policy.REJECT_ALREADY_FORMAL, "", actor, brush_no=splice.get("brush_no") or "")
+
+    drop_no = str(payload.get("drop_no") or splice.get("drop_no") or "").strip()
+    if not drop_no:
+        return _reject(item_id, policy.REJECT_NO_DROP_REF, "", actor, brush_no=splice.get("brush_no") or "")
+
+    conn = connect()
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        splice = conn.execute("SELECT * FROM splice_desk WHERE id=?", (item_id,)).fetchone()
+        if not splice:
+            conn.rollback()
+            raise ValueError("记录不存在")
+        if str(splice["status"]) == '正式':
+            conn.rollback()
+            return _reject(item_id, policy.REJECT_ALREADY_FORMAL, "", actor, brush_no=splice["brush_no"] or "")
+        drop = _find_drop(conn, drop_no)
+        if not drop:
+            conn.rollback()
+            return _reject(item_id, policy.REJECT_DROP_NOT_FOUND, "", actor, brush_no=splice["brush_no"] or "")
+        same_ticket = str(splice["brush_no"]) == str(drop["brush_no"])
+        if not same_ticket:
+            conn.rollback()
+            return _reject(
+                item_id, policy.REJECT_TICKET_MISMATCH,
+                f"接头 brush_no={splice['brush_no']} ≠ 落绪 brush_no={drop['brush_no']}",
+                actor, drop=dict(drop), same_ticket=False, brush_no=splice["brush_no"] or "",
+            )
+        if str(drop["status"]) == '已清':
+            conn.rollback()
+            return _reject(
+                item_id, policy.REJECT_DROP_ALREADY_CLEARED, "",
+                actor, drop=dict(drop), same_ticket=True, brush_no=splice["brush_no"] or "",
+            )
+
+        # ① 先清档：缺回写 → 整笔回滚，绝不先写接头。
+        cleared = _clear_drop(conn, int(drop["id"]), drop_no, actor)
+        if cleared != 1:
+            conn.rollback()
+            return _reject(
+                item_id, policy.REJECT_WRITEBACK_FAILED, "",
+                actor, drop=dict(drop), same_ticket=True, brush_no=splice["brush_no"] or "",
+            )
+
+        # ② 清档成功后才升正式接头（同一事务）。
+        cur = conn.execute(
+            "UPDATE splice_desk SET status='正式', drop_no=?, drop_id=?, reject_code='',"
+            " reject_detail='', updated_at=? WHERE id=? AND status!='正式'",
+            (drop_no, int(drop["id"]), now_iso(), item_id),
+        )
+        if int(cur.rowcount or 0) != 1:
+            conn.rollback()
+            return _reject(
+                item_id, policy.REJECT_ALREADY_FORMAL, "",
+                actor, drop=dict(drop), same_ticket=True, brush_no=splice["brush_no"] or "",
+            )
+        _record_recon(
+            conn,
+            splice_id=item_id,
+            splice_no=splice["splice_no"],
+            drop_id=int(drop["id"]),
+            drop_no=drop_no,
+            brush_no=splice["brush_no"],
+            track='正式',
+            clear_state='已清',
+            same_ticket=True,
+            reject_code='',
+            detail='同事务清档并升正式',
+            actor=actor,
+        )
+        conn.commit()
+    except Exception:
+        try:
+            conn.rollback()
+        except Exception:
+            pass
+        raise
+    finally:
+        conn.close()
+
+    audit("splice_desk", item_id, "complete",
+          f"drop_no={drop_no} 同事务清档升正式", actor)
+    item = get_item(item_id)
+    if not item:
+        raise ValueError("记录不存在")
+    return {"ok": True, "reject_code": "", "item": item}
+
+
 def create_item(payload: dict[str, Any], actor: str) -> dict[str, Any]:
     data = dict(payload or {})
     data.setdefault("status", '待捻')
@@ -36,7 +200,7 @@ def create_item(payload: dict[str, Any], actor: str) -> dict[str, Any]:
     data["created_at"] = now_iso()
     data["updated_at"] = now_iso()
     data["actor"] = actor or data.get("actor") or "system"
-    cols = ['splice_no', 'brush_no', 'joints', 'status', 'note', 'actor', 'created_at', 'updated_at']
+    cols = ['splice_no', 'brush_no', 'joints', 'status', 'drop_no', 'note', 'actor', 'created_at', 'updated_at']
     values = [data.get(c) for c in cols]
     ph = ", ".join("?" for _ in cols)
     with connect() as conn:

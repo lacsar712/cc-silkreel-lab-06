@@ -70,7 +70,11 @@ window.SR = {
       body: JSON.stringify(body || {})
     });
     const data = await r.json().catch(() => ({}));
-    if (!r.ok) throw new Error(data.error || ("HTTP " + r.status));
+    if (!r.ok) {
+      const err = new Error(data.error || data.reject_detail || ("HTTP " + r.status));
+      err.status = r.status; err.data = data;
+      throw err;
+    }
     return data;
   },
   async api(method, url, body) {
@@ -79,12 +83,25 @@ window.SR = {
     if (data.token) this.setToken(data.token);
     return data;
   },
-  renderTable(el, rows, prefer) {
+  badge(text, kind) {
+    const k = kind || (/已清|正式|同票/.test(text) ? "ok" : (/未清|拒|不同票|假绿/.test(text) ? "warn" : ""));
+    return `<span class="chip ${k}">${text ?? ""}</span>`;
+  },
+  renderTable(el, rows, prefer, cellRender) {
     if (!el) return;
     if (!rows || !rows.length) { el.innerHTML = "<p class=\"muted\">暂无数据</p>"; return; }
     const keys = prefer && prefer.length ? [...new Set([...prefer, ...Object.keys(rows[0])])] : Object.keys(rows[0]);
+    const cell = (r, k) => (cellRender && cellRender[k]) ? cellRender[k](r[k], r) : (r[k] ?? "");
     el.innerHTML = "<table><thead><tr>" + keys.map(k => `<th>${k}</th>`).join("") + "</tr></thead><tbody>" +
-      rows.map(r => "<tr>" + keys.map(k => `<td>${r[k] ?? ""}</td>`).join("") + "</tr>").join("") + "</tbody></table>";
+      rows.map(r => "<tr data-id=\"" + (r.id ?? "") + "\">" + keys.map(k => `<td>${cell(r, k)}</td>`).join("") + "</tr>").join("") + "</tbody></table>";
+  },
+  async renderClearedRead(el, noteEl) {
+    if (!el) return;
+    const out = await this.get("/api/gate/cleared-drops");
+    const items = out.items || [];
+    if (noteEl) noteEl.textContent = "下游只认正式 drop_end 已清：" + items.length + " 条";
+    if (!items.length) { el.innerHTML = "<p class=\"muted\">下游读集合为空（尚无已清落绪）</p>"; return; }
+    el.innerHTML = this.badge("已清集合", "ok") + " " + items.map(i => i.drop_no + "·" + i.brush_no).join("， ");
   },
   flash(msg, err) {
     const bar = document.getElementById("flash-bar");

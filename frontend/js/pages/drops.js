@@ -4,9 +4,14 @@
   const title = "切断落绪";
   async function refresh() {
     const rows = await SR.get(api);
-    SR.renderTable(document.getElementById("data-table"), rows.items || [], ["id", "status", "note"]);
+    SR.renderTable(document.getElementById("data-table"), rows.items || [],
+      ["id", "drop_no", "brush_no", "status", "clear_badge", "note"], {
+        status: (v) => SR.badge(v, v === "已清" ? "ok" : "warn"),
+        clear_badge: (v) => SR.badge(v, v === "已清" ? "ok" : "warn"),
+      });
     const sum = await SR.get(api + "/summary");
     document.getElementById("summary-box").textContent = JSON.stringify(sum, null, 2);
+    await SR.renderClearedRead(document.getElementById("cleared-box"), document.getElementById("cleared-note"));
   }
   function bind() {
     SR.wireChrome();

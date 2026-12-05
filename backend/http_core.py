@@ -122,6 +122,18 @@ def handle(method: str, path: str, body: dict | None, cookies: dict, headers: di
         except PermissionError:
             return json_bytes({"error": "未登录"}, 401) + (None, None, None)
         return json_bytes(gate.triage()) + (None, None, None)
+    if method == "GET" and path == "/api/gate/reconciliation":
+        try:
+            require_login(req)
+        except PermissionError:
+            return json_bytes({"error": "未登录"}, 401) + (None, None, None)
+        return json_bytes(gate.reconciliation()) + (None, None, None)
+    if method == "GET" and path == "/api/gate/cleared-drops":
+        try:
+            require_login(req)
+        except PermissionError:
+            return json_bytes({"error": "未登录"}, 401) + (None, None, None)
+        return json_bytes({"items": gate.cleared_drops()}) + (None, None, None)
     if method == "GET" and path == "/api/gate/board":
         try:
             require_login(req)
@@ -139,6 +151,22 @@ def handle(method: str, path: str, body: dict | None, cookies: dict, headers: di
                 return json_bytes({"error": "未登录"}, 401) + (None, None, None)
             svc = import_module(f"services.{modname}")
             return json_bytes({"items": svc.list_items()}) + (None, None, None)
+        if path.startswith(base + "/") and method == "GET":
+            try:
+                require_login(req)
+            except PermissionError:
+                return json_bytes({"error": "未登录"}, 401) + (None, None, None)
+            parts = path.strip("/").split("/")
+            if len(parts) == 3:
+                svc = import_module(f"services.{modname}")
+                try:
+                    item_id = int(parts[2])
+                except Exception:
+                    return json_bytes({"error": "bad id"}, 400) + (None, None, None)
+                item = svc.get_item(item_id)
+                if not item:
+                    return json_bytes({"error": "记录不存在"}, 404) + (None, None, None)
+                return json_bytes({"item": item}) + (None, None, None)
         if path == base + "/summary" and method == "GET":
             try:
                 require_login(req)
@@ -157,6 +185,25 @@ def handle(method: str, path: str, body: dict | None, cookies: dict, headers: di
             except ValueError as e:
                 return json_bytes({"error": str(e)}, 400) + (None, None, None)
             return json_bytes({"item": item}) + (None, None, None)
+        if path.startswith(base + "/") and path.endswith("/complete") and method == "POST":
+            try:
+                u = require_write(req)
+            except PermissionError as e:
+                return json_bytes({"error": str(e)}, 403) + (None, None, None)
+            parts = path.strip("/").split("/")
+            try:
+                item_id = int(parts[2])
+            except Exception:
+                return json_bytes({"error": "bad id"}, 400) + (None, None, None)
+            svc = import_module(f"services.{modname}")
+            if not hasattr(svc, "complete"):
+                return json_bytes({"error": "本工序无完成写口"}, 400) + (None, None, None)
+            try:
+                res = svc.complete(item_id, body or {}, u["username"])
+            except ValueError as e:
+                return json_bytes({"error": str(e)}, 400) + (None, None, None)
+            code = 200 if res.get("ok") else 409
+            return json_bytes(res, code) + (None, None, None)
         if path.startswith(base + "/") and path.endswith("/status") and method == "POST":
             try:
                 u = require_write(req)

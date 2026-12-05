@@ -32,6 +32,24 @@
       </form>
     </section>
     <section class="card">
+      <h2>捻接完成（同事务清档）</h2>
+      <div class="row grid-form" data-write-only>
+        <label>接头 ID<input id="complete-id" type="number" placeholder="splice_desk id" /></label>
+        <label>落绪 drop_no<input id="complete-drop" type="text" placeholder="DROP-..." /></label>
+        <button type="button" id="btn-complete" data-write-only>完成捻接</button>
+        <button type="button" id="btn-detail">查看接头详情</button>
+      </div>
+      <p class="muted">落绪未清档成功则接头不得入正式；拒因写入捻接详情。</p>
+      <div id="detail-box" class="muted">点击在仓行或输入 ID 查看接头详情 / 拒因。</div>
+    </section>
+    <section class="card">
+      <h2>清档 × 接头复核附页</h2>
+      <p id="recon-tag" class="muted">加载中…</p>
+      <div id="recon-box"></div>
+      <p id="cleared-note" class="muted"></p>
+      <div id="cleared-box" class="muted"></div>
+    </section>
+    <section class="card">
       <h2>工序汇总</h2>
       <pre id="summary-box" class="mono"></pre>
     </section>
